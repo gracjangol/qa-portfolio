@@ -1,0 +1,12 @@
+node_modules/
+.env
+.env.*
+!.env.example
+uploads/
+coverage/
+frontend/build/
+tests/test-results/
+tests/playwright-report/
+tests/results/
+tests/blob-report/
+.DS_Store

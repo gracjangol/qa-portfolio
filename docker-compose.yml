@@ -1,0 +1,97 @@
+# ReservaDesk: jedna baza MySQL (dwie schematy) + backend test + backend stage.
+# Frontend w kontenerze jest opcjonalny (profil "with-fe"), bo na produkcji front stoi na Vercelu.
+#
+#   Serwer (Mikrus):  docker compose --profile test --profile stage up -d
+#   Lokalnie z frontem: docker compose --profile test --profile with-fe up -d --build
+#
+# Wszystkie sekrety pochodzą z pliku .env (wzór: .env.example, generator: scripts/gen-env.sh).
+name: reservadesk
+
+x-backend: &backend
+  restart: unless-stopped
+  depends_on:
+    db:
+      condition: service_healthy
+  mem_limit: 220m
+  environment: &backend-env
+    NODE_ENV: production
+    JWT_SECRET: ${JWT_SECRET:?ustaw JWT_SECRET w .env}
+    SEED_PASSWORD: ${SEED_PASSWORD:-Test1234!}
+
+services:
+  db:
+    image: mysql:8.4
+    restart: unless-stopped
+    command: >
+      --performance-schema=OFF
+      --innodb-buffer-pool-size=64M
+      --max-connections=40
+      --character-set-server=utf8mb4
+      --collation-server=utf8mb4_unicode_ci
+      --skip-name-resolve
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?ustaw MYSQL_ROOT_PASSWORD w .env}
+      MYSQL_APP_PASSWORD: ${MYSQL_APP_PASSWORD:?ustaw MYSQL_APP_PASSWORD w .env}
+    volumes:
+      - db-data:/var/lib/mysql
+      - ./deploy/mysql-init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro
+    mem_limit: 420m
+    healthcheck:
+      test: ["CMD-SHELL", "mysqladmin ping -h 127.0.0.1 -uroot -p$$MYSQL_ROOT_PASSWORD --silent"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  be-test:
+    <<: *backend
+    profiles: [test]
+    image: ${REGISTRY:-reservadesk}/backend:${TAG:-latest}
+    build: ./backend
+    environment:
+      <<: *backend-env
+      DATABASE_URL: mysql://app:${MYSQL_APP_PASSWORD}@db:3306/reservadesk_test
+      APP_URL: ${TEST_APP_URL:-http://localhost:20240}
+      ENABLE_TEST_ENDPOINTS: "true"
+      RESET_TOKEN: ${RESET_TOKEN:?ustaw RESET_TOKEN w .env}
+      ENABLE_CRON: "false"
+      LOGIN_RATE_LIMIT: ${TEST_LOGIN_RATE_LIMIT:-500}
+    ports:
+      - "${TEST_PORT:-20240}:3000"
+    volumes:
+      - uploads-test:/app/uploads
+
+  be-stage:
+    <<: *backend
+    profiles: [stage]
+    image: ${REGISTRY:-reservadesk}/backend:${TAG:-latest}
+    build: ./backend
+    environment:
+      <<: *backend-env
+      DATABASE_URL: mysql://app:${MYSQL_APP_PASSWORD}@db:3306/reservadesk_stage
+      APP_URL: ${STAGE_APP_URL:-http://localhost:30240}
+      ENABLE_TEST_ENDPOINTS: "false"
+      ENABLE_CRON: "true"
+      LOGIN_RATE_LIMIT: "20"
+    ports:
+      - "${STAGE_PORT:-30240}:3000"
+    volumes:
+      - uploads-stage:/app/uploads
+
+  # Opcjonalnie: front w nginx, mówi do be-test (praca lokalna). Na serwerze nieużywany.
+  fe-test:
+    profiles: [with-fe]
+    image: ${REGISTRY:-reservadesk}/frontend:${TAG:-latest}
+    build: ./frontend
+    restart: unless-stopped
+    depends_on: [be-test]
+    environment:
+      BACKEND_HOST: be-test
+    ports:
+      - "${FE_PORT:-8080}:80"
+    mem_limit: 32m
+
+volumes:
+  db-data:
+  uploads-test:
+  uploads-stage:
